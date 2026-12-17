@@ -1,6 +1,6 @@
 # AdventureWorks Lakehouse Analytics Pipeline
 
-An Azure-based data engineering project that ingests AdventureWorks CSV data from GitHub, stores it in Azure Data Lake Storage Gen2, transforms it with Azure Databricks (PySpark), exposes curated SQL views through Azure Synapse Analytics, and connects the data to Power BI for reporting.
+An Azure-based data engineering project that ingests AdventureWorks CSV data from GitHub, lands it in Azure Data Lake Storage Gen2, transforms it with Azure Databricks (PySpark), exposes the processed Parquet data through Azure Synapse Analytics, and uses Power BI for reporting.
 
 ## Architecture
 
@@ -8,25 +8,25 @@ An Azure-based data engineering project that ingests AdventureWorks CSV data fro
 
 ### Data flow
 
-1. **Source – GitHub:** AdventureWorks CSV files are maintained in the repository's `data/` directory. A JSON configuration defines each source path and its destination folder and file.
-2. **Ingestion – Azure Data Factory:** A metadata-driven pipeline uses Lookup, ForEach, and Copy activities to read the configuration and copy the files into ADLS Gen2.
-3. **Bronze – ADLS Gen2:** Raw CSV files are stored in the `bronze` container in source-oriented folders.
-4. **Transformation – Azure Databricks:** PySpark reads the Bronze data, applies transformations, derives date attributes for sales analysis, and writes processed datasets in Parquet format.
-5. **Silver – ADLS Gen2:** Processed Parquet datasets are stored in the `silver` container.
-6. **SQL serving – Azure Synapse Analytics:** Serverless SQL views in the `gold` schema expose the Silver Parquet datasets through `OPENROWSET`.
-7. **Reporting – Power BI:** Power BI is used to explore customer and order trends from the analytical data.
+1. **Source – GitHub:** Ten AdventureWorks CSV files are stored in `data/`. A JSON manifest defines the source path and Bronze destination for each file.
+2. **Ingestion – Azure Data Factory:** The `DynamicGitToRaw` pipeline uses Lookup, ForEach, and Copy Data activities to read the manifest and copy the files into ADLS Gen2.
+3. **Bronze – ADLS Gen2:** Raw CSV files are stored in the `bronze` container in dataset-specific folders.
+4. **Transformation – Azure Databricks:** PySpark reads the Bronze data, applies dataset transformations, and writes processed datasets in Parquet format.
+5. **Silver – ADLS Gen2:** Transformed Parquet datasets are stored in the `silver` container.
+6. **SQL serving – Azure Synapse Analytics:** Serverless SQL views in the `gold` schema expose selected Silver Parquet folders through `OPENROWSET`.
+7. **Reporting – Power BI:** Power BI is used to explore customer and order counts by year.
 
-> **Layer distinction:** In the current SQL implementation, the `gold` schema is a logical serving layer. The views in `reference_script/Create_Gold_schema.sql` read Parquet files from the Silver container; they do not represent a separate physical Gold container populated by this script.
+> **Important layer detail:** The current SQL script creates a logical `gold` schema of views that read directly from the Silver container. It does not populate a separate physical Gold container. The README describes this as the SQL serving layer to reflect the implementation accurately.
 
 ## Problem Statement
 
-Business data is often spread across multiple files and entities, making it difficult to perform consistent analysis across sales, customers, products, returns, and territories. The goal of this project is to build a repeatable cloud data pipeline that centralizes these datasets, transforms raw files into an analytics-friendly format, makes them queryable through SQL, and supports reporting in Power BI.
+Sales, customer, product, return, calendar, and territory data is delivered as separate files. Analysing these entities together requires a repeatable ingestion process, consistent transformation, and a queryable layer for reporting. This project implements an Azure data pipeline to centralize the source files, preserve raw data, transform selected datasets into Parquet, expose them through SQL views, and make them available for Power BI analysis.
 
 ## Dataset
 
-The project uses the AdventureWorks dataset. The repository contains **10 CSV files**:
+The repository contains **10 AdventureWorks CSV files**:
 
-| Dataset | Purpose |
+| File | Description |
 |---|---|
 | `AdventureWorks_Sales_2015.csv` | Sales records for 2015 |
 | `AdventureWorks_Sales_2016.csv` | Sales records for 2016 |
@@ -39,64 +39,64 @@ The project uses the AdventureWorks dataset. The repository contains **10 CSV fi
 | `AdventureWorks_Territories.csv` | Sales territory attributes |
 | `AdventureWorks_Calendar.csv` | Calendar dates |
 
-Source files are available in [`data/`](data/). The ingestion manifest is maintained in [`reference_script/git.json`](reference_script/git.json).
+The source files are in [`data/`](data/). The ingestion manifest is [`reference_script/git.json`](reference_script/git.json).
 
 ## Technology Stack
 
-| Component | Technology | Role |
+| Component | Technology | Usage |
 |---|---|---|
-| Source control and files | GitHub | Hosts CSV source data and ingestion configuration |
-| Orchestration and ingestion | Azure Data Factory | Metadata-driven file ingestion |
-| Data lake | Azure Data Lake Storage Gen2 | Bronze and Silver storage |
-| Processing | Azure Databricks, Apache Spark, PySpark | Data reading, transformation, and Parquet output |
-| Storage format | Apache Parquet | Columnar storage for processed datasets |
-| SQL serving | Azure Synapse Analytics (serverless SQL) | SQL views over Parquet data |
-| Reporting | Power BI | Visual analysis and reporting |
-| Authentication | Azure Managed Identity, Unity Catalog storage credential | Secure Databricks access to ADLS Gen2 |
+| Source and configuration | GitHub | Hosts CSV files and the ingestion manifest |
+| Orchestration and ingestion | Azure Data Factory | Metadata-driven HTTP-to-ADLS ingestion |
+| Data lake | Azure Data Lake Storage Gen2 | Bronze raw storage and Silver Parquet storage |
+| Processing | Azure Databricks, Apache Spark, PySpark | Reads, transforms, and writes datasets |
+| File format | Apache Parquet | Columnar format for processed data |
+| SQL serving | Azure Synapse Analytics (serverless SQL) | Views over Parquet data using `OPENROWSET` |
+| Reporting | Power BI | Customer and order trend reporting |
+| Data access | Azure Managed Identity, Databricks Access Connector, Unity Catalog storage credential/external location | Databricks access to ADLS Gen2 |
 
 ## Implementation
 
-### 1. Metadata-driven ingestion with Azure Data Factory
+### 1. Metadata-driven ingestion – Azure Data Factory
 
-The ingestion configuration in `reference_script/git.json` stores three values for each file:
+The [`git.json`](reference_script/git.json) manifest contains three properties for each input file:
 
-- `p_rel_url`: repository-relative source path.
-- `p_sink_folder`: destination folder in Bronze.
+- `p_rel_url`: path to the file in the GitHub repository.
+- `p_sink_folder`: destination folder in the Bronze container.
 - `p_sink_file`: destination file name.
 
 The `DynamicGitToRaw` pipeline uses:
 
-- **Lookup** to read the JSON configuration.
-- **ForEach** to iterate over configured datasets.
-- **Copy Data** to read each GitHub raw file over HTTP and write it to ADLS Gen2.
+- **Lookup** to read the JSON manifest.
+- **ForEach** to iterate through its file entries.
+- **Copy Data** to download each CSV from the GitHub raw-content endpoint and write it to ADLS Gen2.
 
-This avoids creating a separate hard-coded Copy activity for every CSV.
+This makes the ingestion configuration-driven instead of requiring a separately configured Copy activity for every file.
 
-### 2. Bronze storage in ADLS Gen2
+### 2. Bronze – raw storage
 
-The source files are landed in the `bronze` container without applying analytical transformations. Each dataset is stored in its own folder, keeping ingestion output organized and available for downstream processing.
+ADF lands each source CSV in a dataset-specific folder in the `bronze` container. The raw layer is retained as the input to downstream processing.
 
-Example path:
+Example:
 
 ```text
 abfss://bronze@<storage-account>.dfs.core.windows.net/AdventureWorks_Sales_2017/
 ```
 
-### 3. Transformations with Databricks and PySpark
+### 3. Silver – transformations with Databricks and PySpark
 
-The notebook [`01_Bronze_To_Silver.ipynb`](reference_script/01_Bronze_To_Silver.ipynb) reads the CSV datasets from Bronze with Spark.
+The [`01_Bronze_To_Silver.ipynb`](reference_script/01_Bronze_To_Silver.ipynb) notebook reads the CSV files from Bronze using Spark.
 
-The implemented transformations include:
+Transformations in the notebook include:
 
-- Reading CSV data with headers and schema inference.
-- Loading the sales files for 2015, 2016, and 2017 together.
+- Reading CSV files with headers and schema inference.
+- Reading the 2015, 2016, and 2017 sales folders together.
 - Deriving `Month` and `Year` from `OrderDate`.
 - Converting `StockDate` to a timestamp.
-- Creating a customer `fullName` field from available name columns.
-- Applying product field transformations to `ProductSKU` and `ProductName`.
-- Writing the processed datasets to Silver in Parquet format.
+- Creating a customer `fullName` column from the prefix, first name, and last name.
+- Transforming `ProductSKU` and `ProductName` using string-splitting expressions.
+- Writing the processed calendar, customer, subcategory, product, return, territory, and sales datasets as Parquet in Silver.
 
-Example of the sales date derivation:
+Example – derive sales date attributes:
 
 ```python
 from pyspark.sql.functions import month, year, col
@@ -108,7 +108,7 @@ df_sales = (
 )
 ```
 
-Example of writing a processed dataset:
+Example – write the transformed sales DataFrame:
 
 ```python
 (df_sales.write
@@ -122,25 +122,51 @@ Example of writing a processed dataset:
 )
 ```
 
-### 4. SQL serving with Azure Synapse Analytics
+### 4. SQL serving – Azure Synapse Analytics
 
-The SQL script [`Create_Gold_schema.sql`](reference_script/Create_Gold_schema.sql) creates views under the `gold` schema for:
+The [`Create_Gold_schema.sql`](reference_script/Create_Gold_schema.sql) script creates a `gold` schema with the following views:
 
-- `gold.calendar`
-- `gold.customers`
-- `gold.products`
-- `gold.returns`
-- `gold.sales`
-- `gold.subcat`
-- `gold.territories`
+| View | Silver folder queried |
+|---|---|
+| `gold.calendar` | `AdventureWorks_Calendar` |
+| `gold.customers` | `AdventureWorks_Customers` |
+| `gold.products` | `AdventureWorks_Products` |
+| `gold.returns` | `AdventureWorks_Returns` |
+| `gold.sales` | `AdventureWorks_Sales` |
+| `gold.subcat` | `Product_Subcategories` |
+| `gold.territories` | `AdventureWorks_Territories` |
 
-The views use `OPENROWSET` with the Parquet format to query the corresponding Silver folders. This provides a SQL-facing layer for downstream analysis without duplicating the Silver files.
+The views use `OPENROWSET` with `FORMAT = 'PARQUET'` to query files in Silver. This provides a SQL-facing interface for downstream reporting without copying the data into another container.
 
-### 5. Power BI reporting
+### 5. Power BI – reporting
 
-Power BI is used to analyse the prepared data. The report screenshot below shows customer counts by year, order counts by year, and a total-customer KPI.
+The Power BI report includes:
 
-![Power BI report](docs/Screenshot%20from%202026-12-17%2022-01-44.png)
+- Count of `CustomerKey` by year.
+- Count of `OrderNumber` by year.
+- A card labelled **Total Customers**, displaying a **Count of CustomerKey** value of **56.05K**.
+
+![Power BI report showing customer and order counts by year](docs/Screenshot%20from%202026-12-17%2022-01-44.png)
+
+**Metric note:** The card's displayed aggregation is Count of `CustomerKey`, not a distinct count. It should not be interpreted as the number of unique customers unless the measure is changed to a distinct count.
+
+## Implementation Screenshots
+
+**ADLS Gen2 storage layout**
+
+![Azure storage account and containers](docs/Screenshot%20from%202026-12-17%2022-04-11.png)
+
+**Databricks workspace**
+
+![Databricks workspace](docs/Screenshot%20from%202026-12-17%2022-06-22.png)
+
+## Challenges and Mitigations
+
+| Challenge | Mitigation |
+|---|---|
+| GitHub source requests returned HTTP 404 | Corrected the repository owner, branch, and file path, and used the raw GitHub content endpoint instead of a browser `/blob/` URL. |
+| Databricks could not authenticate to ADLS Gen2 using the attempted storage-key configuration | Configured an Azure Databricks Access Connector with managed identity, granted storage data access, and created a Unity Catalog storage credential and external location. Validated access by listing and reading Bronze data. |
+| Databricks external-location File Events provisioning was unavailable | Continued with the external location for standard storage operations after basic listing and read access were validated; File Events were not required for those operations. |
 
 ## Repository Structure
 
@@ -159,7 +185,7 @@ Power BI is used to analyse the prepared data. The report screenshot below shows
 │   └── AdventureWorks_Territories.csv
 ├── docs/
 │   ├── Architecture.png
-│   └── Power BI report screenshots
+│   └── implementation screenshots
 ├── reference_script/
 │   ├── 01_Bronze_To_Silver.ipynb
 │   ├── Create_Gold_schema.sql
@@ -167,38 +193,29 @@ Power BI is used to analyse the prepared data. The report screenshot below shows
 └── README.md
 ```
 
-## Challenges and Mitigations
+## Setup
 
-| Challenge | Resolution |
-|---|---|
-| Managing ingestion for multiple CSV files | Used a JSON manifest with Lookup and ForEach so the same Copy activity can process multiple configured files. |
-| Incorrect GitHub source paths causing HTTP errors | Used raw GitHub file paths and aligned the repository owner, branch, and folder path with the actual repository structure. |
-| Databricks access to ADLS Gen2 | Configured an Azure Databricks Access Connector, managed identity, storage credential, and external location for lake access. |
-| Existing local or Docker service ports conflicting during development | Identified the process already using the required port and adjusted the conflicting service/port mapping. |
-
-## Running the Pipeline
-
-This repository contains the source data, ingestion manifest, Databricks notebook, and Synapse SQL script. The Azure services themselves must be configured in your own subscription.
+The repository contains the source data and scripts. Running the end-to-end workflow also requires an Azure subscription and configured Azure services.
 
 1. Clone the repository:
    ```bash
    git clone https://github.com/abhishekkp00/AdventureWorks-Lakehouse-Analytics-Pipeline.git
    cd AdventureWorks-Lakehouse-Analytics-Pipeline
    ```
-2. Create an ADLS Gen2 storage account and the `bronze` and `silver` containers.
-3. Configure the Azure Data Factory HTTP source and ADLS Gen2 sink datasets. Parameterize the source path, destination folder, and destination filename to match `reference_script/git.json`.
-4. Publish and run the metadata-driven ingestion pipeline.
-5. Configure Databricks access to the lake using an appropriate identity and permissions. Import and run `reference_script/01_Bronze_To_Silver.ipynb`.
-6. Configure Synapse serverless SQL access to the Silver data and execute `reference_script/Create_Gold_schema.sql`.
-7. Connect Power BI to the SQL-serving layer and build or refresh the report.
+2. Create an ADLS Gen2 storage account with `bronze` and `silver` containers.
+3. Configure the ADF HTTP source and ADLS Gen2 sink datasets. Parameterize the source path, destination folder, and destination file according to `reference_script/git.json`.
+4. Configure and run the `DynamicGitToRaw` pipeline.
+5. Configure Databricks access to ADLS Gen2 using an identity with the required storage permissions. Import and run `reference_script/01_Bronze_To_Silver.ipynb`.
+6. Configure Synapse serverless SQL access to the Silver Parquet data and execute `reference_script/Create_Gold_schema.sql`.
+7. Connect Power BI to the SQL serving layer and configure the report.
 
-Replace `<storage-account>` in example paths with your own storage account name. Do not commit account keys, client secrets, connection strings, or other credentials to source control.
+Replace `<storage-account>` in example paths with your storage account name. Keep account keys, client secrets, connection strings, and other credentials out of source control.
 
-## Project Documentation
+## Project Files
 
 - [Architecture diagram](docs/Architecture.png)
 - [Databricks Bronze-to-Silver notebook](reference_script/01_Bronze_To_Silver.ipynb)
-- [ADF ingestion configuration](reference_script/git.json)
+- [ADF ingestion manifest](reference_script/git.json)
 - [Synapse SQL views](reference_script/Create_Gold_schema.sql)
 
 ## License
